@@ -1,0 +1,180 @@
+[检测到 1 个工具调用]
+[执行工具] read_file({"filePath":"src/tool-file-read.mjs"})
+[工具调用] read_file("src/tool-file-read.mjs") - 成功读取 2599 字节
+/n[最终回复]
+## 代码解释
+
+这是一个基于 **LangChain** 框架实现的 AI 代码助手，具备读取文件并解释代码的能力。下面我按模块详细解释：
+
+---
+
+### 1. 导入依赖
+
+```javascript
+import 'dotenv/config'
+import { ChatOpenAI } from '@langchain/openai'
+import { tool } from '@langchain/core/tools'
+import { HumanMessage, SystemMessage, ToolMessage } from '@langchain/core/messages'
+import { z } from 'zod'
+import fs from 'fs'
+```
+
+| 模块 | 作用 |
+|------|------|
+| `dotenv/config` | 自动加载 `.env` 文件中的环境变量 |
+| `ChatOpenAI` | OpenAI 聊天模型封装 |
+| `tool` | 创建可被 AI 调用的工具函数 |
+| `*Message` | 消息类型（系统/用户/工具响应） |
+| `zod` | 用于定义工具参数的 Schema 验证 |
+| `fs` | Node.js 文件系统模块 |
+
+---
+
+### 2. 初始化 AI 模型
+
+```javascript
+const model = new ChatOpenAI({
+  modelName: process.env.MODEL_NAME,
+  apiKey: process.env.OPENAI_API_KEY,
+  temperature: 0,  // 创造性为0，严格按指令执行
+  configuration: {
+    baseURL: process.env.OPENAI_BASE_URL,
+  },
+})
+```
+
+- `temperature: 0` 让 AI 输出更确定、更规范，适合工具调用场景
+- 从环境变量读取配置，支持自定义 API 端点
+
+---
+
+### 3. 定义 `read_file` 工具
+
+```javascript
+const readFileTool = tool(
+  ({ filePath }) => {
+    const content = fs.readFileSync(filePath, 'utf8')
+    console.log(`[工具调用] read_file("${filePath}") - 成功读取 ${content.length} 字节`)
+    return `文件内容：\n${content}`
+  },
+  {
+    name: 'read_file',
+    description: '用此工具来读取文件内容...',
+    schema: z.object({
+      filePath: z.string().describe('要读取的文件路径'),
+    }),
+  }
+)
+```
+
+**关键点：**
+- 工具接收 `filePath` 参数
+- 使用 `fs.readFileSync` 同步读取文件
+- `zod` 定义参数类型，AI 会按此格式调用
+- `description` 告诉 AI 何时使用此工具
+
+---
+
+### 4. 绑定工具到模型
+
+```javascript
+const tools = [readFileTool]
+const modelWithTools = model.bindTools(tools)
+```
+
+将工具注册到模型，AI 可以自动决定何时调用工具。
+
+---
+
+### 5. 构建消息历史
+
+```javascript
+const messages = [
+  new SystemMessage(`你是一个代码助手...`),
+  new HumanMessage('请读取 src/tool-file-read.mjs 文件内容并解释代码'),
+]
+```
+
+| 消息类型 | 作用 |
+|----------|------|
+| `SystemMessage` | 设定 AI 角色、能力、工作流程 |
+| `HumanMessage` | 用户的实际请求 |
+
+---
+
+### 6. 工具调用循环（核心逻辑）
+
+```javascript
+let response = await modelWithTools.invoke(messages)
+messages.push(response)
+
+while (response.tool_calls && response.tool_calls.length > 0) {
+  // 1. 执行所有工具调用
+  const toolResults = await Promise.all(
+    response.tool_calls.map(async (toolCall) => {
+      const tool = tools.find((t) => t.name === toolCall.name)
+      const result = await tool.invoke(toolCall.args)
+      return result
+    })
+  )
+
+  // 2. 将工具结果添加到消息历史
+  response.tool_calls.forEach((toolCall, index) => {
+    messages.push(new ToolMessage({
+      content: toolResults[index],
+      tool_call_id: toolCall.id,
+    }))
+  })
+
+  // 3. 再次调用模型，传入工具结果
+  response = await modelWithTools.invoke(messages)
+}
+```
+
+**工作流程：**
+1. AI 首次响应可能包含工具调用请求
+2. 执行工具，获取结果
+3. 将结果以 `ToolMessage` 形式反馈给 AI
+4. AI 基于工具结果生成最终回答
+5. 循环直到 AI 不再需要调用工具
+
+---
+
+### 7. 输出最终回复
+
+```javascript
+console.log('\n[最终回复]')
+console.log(response.content)
+```
+
+打印 AI 基于文件内容生成的解释。
+
+---
+
+## 整体架构图
+
+```
+┌─────────────┐     ┌──────────────┐     ┌─────────────┐
+│  用户请求   │ ──→ │  AI 模型     │ ──→ │ 工具调用    │
+│ (HumanMsg)  │     │ (判断是否需要│     │ (read_file) │
+└─────────────┘     │  调用工具)   │     └─────────────┘
+                    └──────────────┘           │
+                           ↑                   ↓
+                    ┌──────────────┐     ┌─────────────┐
+                    │  最终回复    │ ←── │ 工具结果    │
+                    │ (AI 解释代码) │     │ (ToolMsg)   │
+                    └──────────────┘     └─────────────┘
+```
+
+---
+
+## 总结
+
+这段代码实现了一个 **支持工具调用的 AI 代码助手**，核心特点是：
+
+1. ✅ 使用 LangChain 框架管理 AI 与工具的交互
+2. ✅ 通过 `zod` 定义工具参数 Schema
+3. ✅ 支持多轮工具调用循环
+4. ✅ 可读取任意文件并基于内容进行分析解释
+
+这种模式非常适合构建 **AI Agent**，让 AI 能够执行实际任务（如读文件、查数据库、调用 API 等）。
